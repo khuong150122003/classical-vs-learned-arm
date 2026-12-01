@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=71"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "classical-vs-learned-arm"
+version = "0.1.0"
+description = "Two ways to control a robot arm: Jacobian-based feedback control vs a behavioral-cloning policy trained with LeRobot."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "numpy==2.2.6",
+    "matplotlib==3.11.2",
+    "pillow==13.0.0",
+]
+
+[project.optional-dependencies]
+learned = [
+    "torch==2.15.0",
+    "lerobot[dataset]==0.7.0",
+]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
+
+[tool.setuptools.packages.find]
+include = ["classical*", "data*", "learned*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "dataset: needs the lerobot extra and downloads data from the Hugging Face Hub",
+]

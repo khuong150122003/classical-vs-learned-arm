@@ -3,37 +3,32 @@
 [![CI](https://github.com/khuong150122003/classical-vs-learned-arm/actions/workflows/ci.yml/badge.svg)](https://github.com/khuong150122003/classical-vs-learned-arm/actions/workflows/ci.yml)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/khuong150122003/classical-vs-learned-arm/blob/main/notebooks/colab_quickstart.ipynb)
 
-Two ways to make a robot arm move where it should: Jacobian-based feedback control derived from a
-kinematic model, and a behavioral-cloning policy learned from real SO-101 demonstrations with
-LeRobot.
+Robot arm control done two ways: Jacobian feedback control on a simulated 2-link arm, and a
+behavioral cloning policy trained on real SO-101 data with LeRobot.
 
-![2-link arm reaching a target with P feedback control](results/gain_sweep_kp5.gif)
+![2-link arm reaching a target](results/gain_sweep_kp5.gif)
 
-## Why this project
+## Why
 
-Classical robotics builds the controller from a model: geometry gives forward kinematics, the
-Jacobian gives the local map from joint to Cartesian velocities, and a feedback law closes the
-loop. For a 2-link arm this is exact, cheap and fully explainable.
+I built this after Units 0-2 of the Hugging Face Robotics Course. I come from web development and
+wanted to actually implement both sides instead of just reading about them.
 
-Unit 2 of the Hugging Face Robotics Course lists where that approach struggles:
+The classical way: write down the kinematics, take the Jacobian, close the loop with a feedback
+law. For a 2-link arm that works perfectly and every number can be explained. The course lists
+where it breaks down on real robots:
 
-- **Integration.** Perception, state estimation, planning and control are separate modules, and
-  errors pile up at every interface.
-- **Scalability.** Every new task or robot means new models, new tuning and new engineering.
-- **Modeling.** Real contact, friction, backlash and deformable objects are hard to model well.
-- **Ignoring data.** A hand-built controller does not improve from the growing amount of recorded
-  robot data.
+- integration: perception, planning and control are separate modules and errors add up between them
+- scalability: a new task or a new robot means modeling and tuning again
+- modeling: contact, friction and deformable objects are hard to model
+- ignoring data: the controller doesn't get better from recorded robot data
 
-Learning-based robotics attacks those points by fitting a policy directly to demonstrations. This
-repo does both on problems I could run on a laptop: the classical pipeline on a simulated 2-link
-arm, and imitation learning on a real 6-DOF dataset. They are two approaches to the same problem
-family, **not** a head-to-head benchmark: the robots, tasks and metrics differ.
+Learning from demonstrations is the answer the course moves to. Note that the two halves of this
+repo use different robots and different tasks (2-link sim vs real 6-DOF arm), so this is not a
+benchmark of one against the other.
 
-## 1. Classical control on a 2-link planar arm
+## Part 1: classical control
 
-Both links have length $l = 1$, joints $q = [\theta_1, \theta_2]$ are limited to $[-\pi, \pi]$.
-
-Forward kinematics and Jacobian:
+2-link planar arm, both links $l = 1$, $q = [\theta_1, \theta_2]$, joint limits $[-\pi, \pi]$.
 
 ```math
 p(q) = \begin{bmatrix} l\cos\theta_1 + l\cos(\theta_1+\theta_2) \\ l\sin\theta_1 + l\sin(\theta_1+\theta_2) \end{bmatrix},
@@ -41,154 +36,148 @@ p(q) = \begin{bmatrix} l\cos\theta_1 + l\cos(\theta_1+\theta_2) \\ l\sin\theta_1
 J(q) = \begin{bmatrix} -l\sin\theta_1 - l\sin(\theta_1+\theta_2) & -l\sin(\theta_1+\theta_2) \\ l\cos\theta_1 + l\cos(\theta_1+\theta_2) & l\cos(\theta_1+\theta_2) \end{bmatrix}
 ```
 
-$\det J = l^2 \sin\theta_2$, so the arm is singular when it is fully stretched or folded
-($\theta_2 = 0$ or $\pm\pi$). The Jacobian is checked against finite differences in the tests.
+$\det J = l^2 \sin\theta_2$, so the arm is singular at $\theta_2 = 0$ (stretched) and
+$\theta_2 = \pm\pi$ (folded). The tests check $J$ against finite differences.
 
-Inverse kinematics is solved two ways and compared in
-[`results/ik_comparison.csv`](results/ik_comparison.csv): the closed-form solution returns both
-elbow-up and elbow-down configurations, while the iterative solver of
-$\min_q \lVert p(q) - p^* \rVert^2$ (damped Gauss-Newton with a step limit) converges to whichever
-one is closer to its initial guess.
+IK is done twice: the closed-form solution (returns elbow-up and elbow-down), and an iterative
+solver for $\min_q \lVert p(q) - p^* \rVert^2$ (damped Gauss-Newton with a step limit). The
+iterative one only finds the solution closest to where it starts, see
+[ik_comparison.csv](results/ik_comparison.csv).
 
-Differential IK with proportional feedback, integrated with $dt = 0.01$ s:
+Controller, with $dt = 0.01$ s:
 
 ```math
 \dot q = J^+(q)\left(\dot p^* + k_p\,(p^* - p(q))\right), \qquad q \leftarrow q + dt\,\dot q
 ```
 
-Safety layer: $|\dot q|$ is saturated at 10 rad/s, joints are clipped to their limits, and a
-watchdog stops the episode if the error grows past 3x its initial value or the joint velocity
-stays saturated for 100 consecutive steps (1 s).
+$|\dot q|$ is clipped to 10 rad/s, joints are clipped to their limits, and a watchdog stops the run
+if the error grows to 3x the initial error or $\dot q$ stays saturated for 100 steps in a row.
 
 ### Gain sweep
 
 ![gain sweep](results/gain_sweep.png)
 
-| $k_p$ | final error [m] | settle time (< 1 mm) | outcome |
+| $k_p$ | final error [m] | settle time (< 1 mm) | |
 | ---: | ---: | ---: | --- |
-| 0.5 | 0.29 | not within 3 s | too slow |
-| 5 | < 1e-6 | 1.40 s | smooth, no saturation |
-| 50 | < 1e-6 | 0.15 s | fast, saturates briefly at the start |
-| 150 | < 1e-6 | 0.11 s | oscillates: the error flips sign every step |
-| 250 | 0.057 | never | unstable, stopped by the watchdog after 0.99 s |
+| 0.5 | 0.29 | - | too slow |
+| 5 | < 1e-6 | 1.40 s | smooth |
+| 50 | < 1e-6 | 0.15 s | fast, saturates for a few steps at the start |
+| 150 | < 1e-6 | 0.11 s | error flips sign every step |
+| 250 | 0.057 | - | unstable, watchdog stops it at 0.99 s |
 
-Near the target the closed loop behaves like $e_{k+1} = (1 - k_p\,dt)\,e_k$. A scan over $k_p$
-finds oscillation from $k_p = 110$ ($k_p\,dt > 1$) and divergence from $k_p = 210$
-($k_p\,dt > 2$), exactly what the discrete-time analysis predicts. The useful range depends on
-$dt$, not only on the gain.
+Close to the target the error update is roughly $e_{k+1} = (1 - k_p\,dt)\,e_k$, so it should
+oscillate once $k_p\,dt > 1$ and blow up once $k_p\,dt > 2$. Scanning $k_p$ in steps of 10 gives
+oscillation from 110 and divergence from 210, which matches. So the max usable gain depends on
+$dt$.
 
-### Target outside the workspace
+### Target out of reach
 
-The target $(2.5, 1.0)$ is $2.69$ m away, beyond the $2l = 2$ m reach. The arm stretches toward it,
-$\theta_2 \to 0$, and the Jacobian becomes singular.
+Target $(2.5, 1.0)$ is 2.69 m away but the arm only reaches 2 m. It stretches out, $\theta_2$ goes
+to 0 and $J$ becomes singular.
 
 ![singularity](results/singularity.png)
 
-| Pseudo-inverse $J^+$ | Damped least squares $J^\top (JJ^\top + \lambda^2 I)^{-1}$, $\lambda = 0.2$ |
+| pseudo-inverse $J^+$ | damped least squares $J^\top (JJ^\top + \lambda^2 I)^{-1}$, $\lambda = 0.2$ |
 | --- | --- |
-| ![pseudo-inverse](results/singularity_pinv.gif) | ![damped least squares](results/singularity_dls.gif) |
+| ![pinv](results/singularity_pinv.gif) | ![dls](results/singularity_dls.gif) |
 
-With the plain pseudo-inverse the tiny singular value is inverted, $\dot q$ hits the saturation,
-$\theta_2$ chatters around zero and the watchdog stops the run after about 1 s. Damped least
-squares trades a little accuracy for bounded joint velocities: the arm settles pointing at the
-target with an error of 0.693 m, which is the best possible ($|p^*| - 2l$).
+With $J^+$ the small singular value gets inverted, $\dot q$ saturates, $\theta_2$ jitters around 0
+and the watchdog kills the run after about 1 s. DLS keeps $\dot q$ bounded and the arm just points
+at the target and stays there, error 0.693 m, which is the closest it can get ($|p^*| - 2$).
 
-### Tracking a moving target
+### Moving target
 
-A circle of radius 0.4 m at 2 rad/s, with $k_p = 5$:
+Circle with radius 0.4 m at 2 rad/s, $k_p = 5$:
 
 ![tracking](results/tracking.png)
 
-| Feedback only | Feedback + feedforward $\dot p^*$ |
+| feedback only | feedback + feedforward $\dot p^*$ |
 | --- | --- |
-| ![feedback only](results/tracking_feedback_only.gif) | ![feedforward](results/tracking_feedforward.gif) |
+| ![feedback](results/tracking_feedback_only.gif) | ![feedforward](results/tracking_feedforward.gif) |
 
-Feedback alone only reacts to an error that already exists, so it lags by a constant
-$r\omega/\sqrt{k_p^2 + \omega^2} = 0.149$ m, matching the measurement. Adding the target velocity
-as feedforward cuts the error to about 1 mm.
+Feedback only lags behind by a constant 0.149 m ($r\omega/\sqrt{k_p^2 + \omega^2}$). With the
+target velocity added as feedforward the error drops to about 1 mm.
 
-**Takeaways:** the gain must respect the time step, singularities need damping or a watchdog, and
-a known reference velocity should be fed forward instead of left to feedback.
+## Part 2: the dataset
 
-## 2. Data: `lerobot/svla_so101_pickplace`
+[`lerobot/svla_so101_pickplace`](https://huggingface.co/datasets/lerobot/svla_so101_pickplace):
+a real SO-101 arm, teleoperated with a leader arm, putting a pink Lego brick into a box.
+50 episodes, 11,939 frames, 30 fps, 6-10 s per episode, two cameras (`up`, `side`, 640x480).
+`observation.state` and `action` are both 6 values (5 joints + gripper), roughly -100 to 100.
 
-A real SO-101 arm, teleoperated with a leader arm, picks a pink Lego brick and places it in a
-transparent box. 50 episodes, 11,939 frames at 30 fps (6 to 10 s per episode), two 640x480
-cameras (`up` and `side`). `observation.state` and `action` are both 6-dim: five arm joints plus
-the gripper, in LeRobot's normalized position range (about -100 to 100, gripper 0 to 100).
+How the files look on the Hub (LeRobotDataset format v3.0):
 
-How a `LeRobotDataset` (format v3.0) is stored on the Hub:
-
-| Path | Content |
+| path | what's in it |
 | --- | --- |
-| `data/chunk-000/file-000.parquet` | tabular data, one row per frame: state, action, timestamp, indices |
-| `videos/<camera>/chunk-000/file-000.mp4` | one MP4 per camera, episodes concatenated |
-| `meta/info.json` | fps, features with dtypes and shapes, path templates |
-| `meta/stats.json` | min, max, mean and std per feature, used for normalization |
-| `meta/tasks.parquet` | task strings (`tasks.jsonl` in format v2.1) |
-| `meta/episodes/` | per-episode length, row range in the parquet file, time range in each video |
+| `data/chunk-000/file-000.parquet` | one row per frame: state, action, timestamp, indices |
+| `videos/<camera>/chunk-000/file-000.mp4` | one MP4 per camera, all episodes back to back |
+| `meta/info.json` | fps, features, dtypes, shapes |
+| `meta/stats.json` | min/max/mean/std per feature |
+| `meta/tasks.parquet` | task strings (was `tasks.jsonl` in v2.1) |
+| `meta/episodes/` | length of each episode and where it sits in the parquet and video files |
 
-Format v3 packs many episodes into each file, so loading 3 episodes with `LeRobotDataset` still
-downloads the full 86 MB. `StreamingLeRobotDataset` avoids that, but in LeRobot 0.7.0 it builds Hub
-URLs with Windows path separators and fails with a 404 on Windows. The exploration script tries
-streaming first and falls back to `LeRobotDataset` with a subset of episodes.
+Since v3 puts all episodes in the same files, loading 3 episodes with `LeRobotDataset` still
+downloads the whole 86 MB. `StreamingLeRobotDataset` would avoid that, but in LeRobot 0.7.0 it
+builds the Hub URL with `\` on Windows and gets a 404. The script tries streaming and falls back
+to `LeRobotDataset`.
 
 ![camera frames](results/dataset_camera_frames.png)
 
 ![trajectories](results/dataset_trajectories.png)
 
-What the data shows before training anything:
+A few things I noticed before training:
 
-- The dashed action leads the solid state by a few frames. The action is the leader arm position
-  and the follower lags behind it, so predicting `action[t]` from `state[t]` is mostly predicting
-  where the arm goes next.
-- The gripper action drops to 0 when grasping while the measured state stays around 7: the brick
-  blocks the fingers. The action is a command, not a reachable position.
-- Many frames sit at rest poses (shoulder_lift at -100, elbow_flex at 100), and the distributions
-  are multimodal. A regression policy trained with MSE averages between modes.
+- action (dashed) is a few frames ahead of state (solid). The action is the leader arm and the
+  follower lags behind, so predicting `action[t]` from `state[t]` means guessing where the arm is
+  going.
+- when grasping, the gripper action goes to 0 but the state stays around 7 because the brick is
+  in the way.
+- a lot of frames are at the rest pose and the distributions have several peaks, which is bad
+  news for a model trained with MSE.
 
 ![action distribution](results/dataset_action_distribution.png)
 
-## 3. Learned policy: behavioral cloning
+## Part 3: behavioral cloning
 
-- Input `observation.state` (6 joints), target `action` (6 joints), both normalized with the mean
-  and std from `meta/stats.json`. No camera input.
-- Train/validation split by episode (40/10), so no validation frame has a neighbouring frame in
-  the training set.
-- MLP with 3 hidden layers of 256 units, AdamW, cosine learning rate, batch 64, 20 epochs.
-- Three temporal windows defined with LeRobot `delta_timestamps` and snapped to the 30 fps frame
-  grid (0.1 s = 3 frames). Frames outside an episode are padded and masked out of the loss.
+Setup:
 
-| Window | `observation.state` offsets [s] | `action` offsets [s] |
+- input `observation.state`, target `action`, normalized with mean/std from `meta/stats.json`
+- no images
+- split by episode, 40 train / 10 val, so val frames never have neighbors in the train set
+- MLP 3x256, AdamW, cosine LR, batch 64, 20 epochs
+
+Three windows, set with `delta_timestamps` and rounded to whole frames (0.1 s = 3 frames at 30 fps):
+
+| window | state offsets [s] | action offsets [s] |
 | --- | --- | --- |
 | a) single | 0.0 | 0.0 |
 | b) history | -0.2, -0.1, 0.0 | 0.0 |
 | c) chunk | 0.0 | 0.0, 0.1, 0.2, 0.3 |
 
-`LeRobotDataset.__getitem__` decodes both camera videos for every sample even when only low-dim
-features are needed. [`learned/dataset.py`](learned/dataset.py) resolves the windows with
-LeRobot's own `get_delta_indices` and `delta_window` on the in-memory state and action columns
-instead, and a test checks that the windows match `LeRobotDataset(delta_timestamps=...)` exactly.
-Training all three windows on all 50 episodes takes about 40 seconds on a laptop CPU.
+`LeRobotDataset.__getitem__` decodes both videos for every sample, even if you only need the state.
+That made training slow for no reason, so [learned/dataset.py](learned/dataset.py) uses LeRobot's
+`get_delta_indices` and `delta_window` directly on the state/action columns. There's a test that
+compares the result with `LeRobotDataset(delta_timestamps=...)` and they match. Training all three
+windows takes about 40 s on my laptop CPU.
 
 ### Results
 
-MSE of the action at time t on the 10 validation episodes, in dataset units (seed 0):
+MSE of the action at time t on the 10 val episodes, in dataset units (seed 0):
 
-| model | shoulder_pan | shoulder_lift | elbow_flex | wrist_flex | wrist_roll | gripper | overall MSE | overall RMSE |
+| model | shoulder_pan | shoulder_lift | elbow_flex | wrist_flex | wrist_roll | gripper | MSE | RMSE |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | baseline: action = current state | 46.06 | 52.68 | 34.75 | 17.52 | 7.45 | 17.41 | 29.31 | 5.41 |
-| baseline: mean training action | 1590.09 | 1398.09 | 900.36 | 172.83 | 262.52 | 74.75 | 733.11 | 27.08 |
-| MLP a) current state -> 1 action | 8.71 | 12.65 | 8.03 | 5.03 | 1.32 | 6.64 | 7.06 | 2.66 |
-| MLP b) 3-step state history -> 1 action | 4.88 | 6.27 | 4.31 | 2.57 | 0.82 | 3.07 | **3.65** | **1.91** |
-| MLP c) current state -> 4-action chunk | 8.94 | 14.18 | 8.58 | 5.20 | 1.39 | 6.67 | 7.50 | 2.74 |
+| baseline: mean train action | 1590.09 | 1398.09 | 900.36 | 172.83 | 262.52 | 74.75 | 733.11 | 27.08 |
+| a) state -> 1 action | 8.71 | 12.65 | 8.03 | 5.03 | 1.32 | 6.64 | 7.06 | 2.66 |
+| b) 3 states -> 1 action | 4.88 | 6.27 | 4.31 | 2.57 | 0.82 | 3.07 | 3.65 | 1.91 |
+| c) state -> 4 actions | 8.94 | 14.18 | 8.58 | 5.20 | 1.39 | 6.67 | 7.50 | 2.74 |
 
-Over three seeds (three different validation splits), overall MSE is 29.3 for the copy-state
-baseline, 6.8 for a), 3.4 for b) and 7.2 for c). The ranking b < a <= c holds for every seed.
+I also ran seeds 1 and 2 (different val episodes each time). Averages: baseline 29.3, a) 6.8,
+b) 3.4, c) 7.2. Same order every time.
 
-Error of each step of the chunk predicted by c), compared with holding the current state:
+Chunk error per step, vs just holding the current state:
 
-| offset | MLP chunk MSE | hold current state MSE |
+| offset | chunk MLP | hold state |
 | --- | ---: | ---: |
 | 0.0 s | 7.50 | 29.31 |
 | 0.1 s | 17.43 | 78.92 |
@@ -199,43 +188,39 @@ Error of each step of the chunk predicted by c), compared with holding the curre
 
 ![training curves](results/learned_training_curves.png)
 
-The chunk curve is averaged over 4 future steps, so its loss is not comparable with a) and b).
+(The chunk loss is averaged over 4 steps, so don't compare its curve with a and b directly.)
 
-### What this does and does not show
+### How to read this
 
-- Every MLP beats copying the current state by about 4x. The leader arm is a few frames ahead of the
-  follower, and the gripper is commanded to 0 while the brick keeps it at about 7. The MLP learns
-  both from the pose alone.
-- History halves the error. Three states 0.1 s apart give the velocity, and the velocity tells
-  the policy where the leader arm already is.
-- Chunking does not improve the first action, and the error grows with the offset. Its benefits in
-  the literature (smoother execution, fewer policy calls, less compounding error) only show up in
-  closed loop, which an offline single-step MSE cannot measure.
-- This is offline evaluation only. Nothing was run on a robot or in a simulator, so there is no
-  task success rate. A low MSE does not guarantee the brick ends up in the box: small errors
-  compound once the policy's own actions move the arm into states it never saw.
-- The policy is blind. It has no camera input, so it cannot know where the brick is. It works here
-  because the brick and box are in nearly the same place in every episode. Move the brick and this
-  policy will reach for the old position.
-- MSE regression averages between modes. When demonstrations disagree (pause or move, open or
-  close), the prediction lands in between, which can be an action no demonstrator took.
-- Normalization uses `meta/stats.json`, computed over all 50 episodes including the validation
-  ones. Only the per-joint mean and std leak, but it is not a perfectly clean split.
-- Not done: the optional image input and the LeRobot ACT baseline.
+The MLPs beat copying the state by about 4x, mostly by learning the leader-follower lag and the
+gripper offset. Giving it 3 past states halves the error again, since that gives it the velocity.
+Chunking doesn't help the first action and gets worse further out. Where chunking is supposed to
+help (smoother motion, less drift) only shows up when you run the policy on the robot, which I
+didn't do.
+
+Limitations:
+
+- offline only. No robot, no sim, so no success rate. Low MSE doesn't mean the brick goes in the
+  box, errors pile up once the arm drifts into states it never saw.
+- no camera, so the policy has no idea where the brick is. It only works because the brick is in
+  roughly the same spot every episode.
+- MSE averages between different ways people did the task, which can give an action nobody took.
+- `meta/stats.json` is computed over all 50 episodes, so the normalization has seen the val
+  episodes (only mean/std, but still).
+- didn't get to the image input or the ACT baseline.
 
 ## Comparison
 
-Two approaches to the same problem family, on different robots and tasks. The last column is not
-comparable across rows.
+Different robots and tasks, so the last column isn't apples to apples.
 
-| Approach | Needs a model? | Handles camera input? | Generalizes to a new robot? | Result here |
+| | needs a model? | camera input? | new robot? | result here |
 | --- | --- | --- | --- | --- |
-| Classical: differential IK + P feedback | Yes: link lengths and the Jacobian, derived by hand | No: the target must arrive as coordinates from a separate perception module | Only by re-deriving its kinematics, but needs no data | Converges to < 1e-6 m in 1.4 s ($k_p = 5$), stability limits predicted analytically, singularity handled with DLS |
-| Learned: behavioral cloning MLP | No kinematic model, but needs 50 demonstrations | Not in this MLP; image-conditioned policies (ACT, diffusion, VLAs) do | Only with new demonstrations from that robot | Offline action MSE 3.4 (RMSE about 1.9 units) with state history, 8x better than copying the state; no closed-loop success rate |
+| classical (diff IK + P control) | yes, link lengths + Jacobian | no, needs the target as coordinates | re-derive the kinematics, no data needed | < 1e-6 m error in 1.4 s at $k_p = 5$ |
+| learned (BC MLP) | no, but needs 50 demos | not this MLP (ACT / diffusion / VLAs do) | needs new demos | val MSE 3.4 with history, about 8x better than copying state, no success rate |
 
-## How to run
+## Running it
 
-Requires Python 3.12+ (LeRobot 0.7 needs it).
+Python 3.12+ (LeRobot 0.7 requires it).
 
 ```bash
 git clone https://github.com/khuong150122003/classical-vs-learned-arm.git
@@ -244,9 +229,9 @@ python -m venv .venv
 source .venv/bin/activate
 ```
 
-On Windows, activate with `.venv\Scripts\activate` instead.
+(`.venv\Scripts\activate` on Windows.)
 
-Classical part only (numpy, matplotlib, pillow; under 2 minutes from a fresh clone):
+Classical part only, takes about a minute from a fresh clone:
 
 ```bash
 pip install -e ".[dev]"
@@ -254,7 +239,7 @@ python -m classical.simulate
 pytest -m "not dataset"
 ```
 
-Dataset and learned policy (adds torch and LeRobot, downloads about 86 MB from the Hub):
+Dataset + learned part (installs torch and LeRobot, downloads ~86 MB):
 
 ```bash
 pip install -e ".[learned,dev]"
@@ -264,61 +249,49 @@ python -m learned.evaluate
 pytest
 ```
 
-Quick smoke run of a single window: `python -m learned.train --window chunk --epochs 20 --max-episodes 10 --device auto`.
-Or open the [Colab notebook](notebooks/colab_quickstart.ipynb) and run everything in the browser.
+Quick run with one window: `python -m learned.train --window chunk --epochs 20 --max-episodes 10 --device auto`
 
-## Project structure
+Or just use the [Colab notebook](notebooks/colab_quickstart.ipynb).
+
+CI runs ruff, the tests without the `dataset` marker, and the simulation. The tests that need
+LeRobot or download data only run locally.
+
+## Layout
 
 ```text
-classical-vs-learned-arm/
-├── classical/
-│   ├── kinematics.py        fk, jacobian, is_singular, analytic and iterative IK
-│   ├── controller.py        differential IK + P feedback, saturation, joint limits, watchdog, DLS
-│   └── simulate.py          gain sweep, singularity, tracking, IK comparison -> results/
-├── data/
-│   └── explore_dataset.py   metadata, trajectories, action distribution, camera frames
-├── learned/
-│   ├── dataset.py           delta_timestamps windows, episode split, normalization
-│   ├── model.py             MLP policy (single action or chunk), masked MSE
-│   ├── train.py             CLI training script
-│   └── evaluate.py          per-joint MSE, baselines, chunk horizon, plots
-├── notebooks/
-│   └── colab_quickstart.ipynb
-├── tests/                   pytest, network tests marked "dataset"
-├── results/                 plots, GIFs and CSV tables referenced in this README
-└── .github/workflows/ci.yml ruff + pytest on every push
+classical/
+  kinematics.py       fk, jacobian, is_singular, IK (analytic + iterative)
+  controller.py       diff IK + P control, saturation, joint limits, watchdog, DLS
+  simulate.py         all the experiments -> results/
+data/
+  explore_dataset.py  metadata, plots
+learned/
+  dataset.py          delta_timestamps windows, episode split, normalization
+  model.py            MLP (one action or a chunk)
+  train.py            training CLI
+  evaluate.py         per-joint MSE, baselines, plots
+notebooks/            Colab quickstart
+tests/
+results/              plots, GIFs, CSVs used in this README
 ```
 
-CI installs only the core dependencies, runs `ruff check`, `ruff format --check`,
-`pytest -m "not dataset"` and a classical simulation smoke run. Tests that need LeRobot or the
-Hub are skipped there and run locally with `pytest`.
+## Notes to self
 
-## What I learned
+- a controller that's fine in continuous time can still oscillate after discretization, $k_p\,dt$
+  is what matters
+- any unreachable target puts the arm in a singularity, so DLS + a watchdog are worth having
+- looking at the data first explained most of what the model ended up learning
+- LeRobot changes fast (v3 format, extras, the Windows streaming bug). Printing `meta.features` and
+  testing against the library's own output was more useful than old tutorials
+- always compare against a dumb baseline. The loss going down means nothing on its own
 
-- A controller that is stable in continuous time can oscillate or diverge once discretized.
-  $k_p\,dt$ is the number to watch, and the simulation confirmed the analytic thresholds.
-- Singularities are not an edge case: any target out of reach drives the arm into one. Damped
-  least squares and a watchdog are cheap insurance.
-- Reading the data before training paid off. The action-leads-state lag and the gripper offset
-  explained most of what the MLP learned and why history helps.
-- Library APIs move fast. LeRobot 0.7 changed the dataset format (v3), split dependencies into
-  extras, and has a Windows bug in streaming. Printing `meta.features` and checking my windows
-  against the library's own output in a test was more reliable than following older tutorials.
-- An honest baseline matters. "The loss went down" means little until it is compared with
-  copying the current state.
+## Next
 
-## Next steps
-
-- Closed-loop evaluation in simulation (for example a MuJoCo SO-101 model) to measure task
-  success instead of offline MSE.
-- Add camera input and train LeRobot's ACT or diffusion policy on the same data.
-- Reinforcement learning and the other imitation learning units of the course, as they come out.
+- run the policy in closed loop in a sim (MuJoCo SO-101) to get a real success rate
+- add images and try ACT or a diffusion policy
+- the RL and imitation learning units when they come out
 
 ## Credits
 
-- [Hugging Face Robotics Course](https://huggingface.co/learn/robotics-course), units 0 to 2.
-- [LeRobot](https://github.com/huggingface/lerobot) and the
-  [`lerobot/svla_so101_pickplace`](https://huggingface.co/datasets/lerobot/svla_so101_pickplace)
-  dataset.
-
-MIT License.
+[Hugging Face Robotics Course](https://huggingface.co/learn/robotics-course) and
+[LeRobot](https://github.com/huggingface/lerobot). MIT license.

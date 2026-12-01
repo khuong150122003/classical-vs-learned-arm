@@ -16,3 +16,20 @@ pip install -e ".[learned,dev]"
 ```
 
 On Windows, activate with `.venv\Scripts\activate` instead.
+
+## Classical control (2-link planar arm)
+
+```bash
+pip install -e ".[dev]"
+python -m classical.simulate
+pytest
+```
+
+The simulation takes about 30 seconds on a laptop CPU and writes plots, GIFs and CSV summaries to
+`results/`. Add `--no-gifs` for a run of a few seconds.
+
+| Gain sweep | Target outside the workspace | Circle tracking |
+| --- | --- | --- |
+| ![gain sweep](results/gain_sweep.png) | ![singularity](results/singularity.png) | ![tracking](results/tracking.png) |
+
+![reach with kp = 5](results/gain_sweep_kp5.gif)

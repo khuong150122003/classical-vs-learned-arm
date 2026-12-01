@@ -1,0 +1,10 @@
+experiment,variant,final_error,settle_time_s,max_abs_qdot,stopped
+gain_sweep,kp=0.5,0.29179,-,0.48,
+gain_sweep,kp=5,0.00000,1.40,4.82,
+gain_sweep,kp=50,0.00000,0.15,10.00,
+gain_sweep,kp=150,0.00000,0.11,10.00,
+gain_sweep,kp=250,0.05712,-,10.00,watchdog: joint velocity saturated
+outside_workspace,pseudo-inverse,1.10116,-,10.00,watchdog: joint velocity saturated
+outside_workspace,DLS lambda=0.2,0.69258,-,8.08,
+circle_tracking,feedback only,0.14905,-,1.01,
+circle_tracking,feedback + feedforward,0.00092,6.09,1.12,
